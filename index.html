@@ -1,0 +1,340 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>E-ink Color Tester</title>
+<style>
+  /* E-ink friendly: pure white paper, black ink, no animations, big tap targets */
+  *, *::before, *::after { box-sizing: border-box; animation: none !important; transition: none !important; }
+  html, body { margin: 0; background: #fff; color: #000; font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; font-size: 16px; }
+  a { color: #000; }
+  header { border-bottom: 3px solid #000; padding: 10px 16px; display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+  header h1 { font-size: 20px; margin: 0 12px 0 0; }
+  button, select, input, .btn {
+    font: inherit; font-size: 16px; min-height: 44px; border: 2px solid #000; background: #fff; color: #000;
+    border-radius: 6px; padding: 4px 12px; text-decoration: none; display: inline-flex; align-items: center; gap: 6px; cursor: pointer;
+  }
+  button.on { background: #000; color: #fff; }
+  input[type=color] { padding: 2px; width: 52px; }
+  input[type=text] { width: 110px; text-transform: uppercase; }
+  .spacer { flex: 1; }
+  main { padding: 16px; }
+  h2 { font-size: 18px; margin: 24px 0 8px; border-bottom: 2px solid #000; padding-bottom: 4px; }
+  .hint { font-size: 14px; margin: 4px 0 12px; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(290px, 1fr)); gap: 14px; }
+  .card { border: 2px solid #000; border-radius: 8px; padding: 10px; overflow: hidden; }
+  .top { display: flex; gap: 10px; align-items: flex-start; }
+  .sw { width: 64px; height: 64px; border: 1px solid #000; flex: none; display: block; }
+  .meta { flex: 1; font-size: 14px; line-height: 1.35; }
+  .meta b { font-size: 17px; font-family: ui-monospace, Menlo, Consolas, monospace; }
+  .star { font-size: 24px; min-width: 48px; justify-content: center; }
+  svg { display: block; width: 100%; }
+  .txt { margin: 6px 0 2px; font-size: 18px; }
+  .txt small { font-size: 13px; }
+  .hl { font-size: 15px; margin-top: 4px; }
+  .open { margin-top: 8px; width: 100%; justify-content: center; }
+  .row { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
+  .blocks { display: grid; grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); gap: 10px; }
+  .blocks > div { border: 1px solid #000; height: 110px; position: relative; }
+  .blocks span { position: absolute; left: 0; bottom: 0; background: #fff; color: #000; font-size: 12px; padding: 1px 4px; border: 1px solid #000; }
+  .var { display: grid; gap: 8px; }
+  .var a { display: block; border: 2px solid #000; border-radius: 6px; text-decoration: none; padding: 4px; text-align: center; font-size: 12px; font-family: ui-monospace, Menlo, Consolas, monospace; }
+  .var a.cur { border-width: 5px; }
+  .var a i { display: block; height: 34px; margin-bottom: 3px; }
+  .bigtxt p { margin: 4px 0; }
+  .favrow { display: flex; gap: 10px; align-items: center; border-bottom: 1px solid #000; padding: 8px 0; flex-wrap: wrap; }
+  .favrow svg { flex: 1; min-width: 160px; }
+  .mono { font-family: ui-monospace, Menlo, Consolas, monospace; }
+  textarea { width: 100%; font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 15px; border: 2px solid #000; padding: 8px; }
+  #flash { position: fixed; inset: 0; z-index: 99; display: none; }
+</style>
+</head>
+<body>
+<header id="hdr"></header>
+<main id="app"></main>
+<div id="flash"></div>
+
+<script>
+/* ---------- storage (safe if localStorage is blocked) ---------- */
+const LS = {
+  get(k, d) { try { const v = localStorage.getItem(k); return v ? JSON.parse(v) : d; } catch (e) { return d; } },
+  set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) {} }
+};
+let favs = LS.get('ect-favs', []);
+let custom = LS.get('ect-custom', []);
+let opts = LS.get('ect-opts', { set: 'wheel', gray: false });
+
+/* ---------- color math ---------- */
+const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+const hex2rgb = h => [1, 3, 5].map(i => parseInt(h.substr(i, 2), 16));
+const rgb2hex = (r, g, b) => '#' + [r, g, b].map(v => Math.round(clamp(v, 0, 255)).toString(16).padStart(2, '0')).join('').toUpperCase();
+function hsl2hex(h, s, l) {
+  h = ((h % 360) + 360) % 360; s = clamp(s, 0, 100) / 100; l = clamp(l, 0, 100) / 100;
+  const k = n => (n + h / 30) % 12, a = s * Math.min(l, 1 - l);
+  const f = n => l - a * Math.max(-1, Math.min(k(n) - 3, 9 - k(n), 1));
+  return rgb2hex(255 * f(0), 255 * f(8), 255 * f(4));
+}
+function hex2hsl(hex) {
+  const [r, g, b] = hex2rgb(hex).map(v => v / 255);
+  const max = Math.max(r, g, b), min = Math.min(r, g, b), d = max - min, l = (max + min) / 2;
+  let h = 0; const s = d ? d / (1 - Math.abs(2 * l - 1)) : 0;
+  if (d) { h = max === r ? ((g - b) / d) % 6 : max === g ? (b - r) / d + 2 : (r - g) / d + 4; h *= 60; if (h < 0) h += 360; }
+  return [Math.round(h), Math.round(s * 100), Math.round(l * 100)];
+}
+// Luma as most e-ink drivers convert to grayscale (Rec. 601)
+const luma = hex => { const [r, g, b] = hex2rgb(hex); return 0.299 * r + 0.587 * g + 0.114 * b; };
+function norm(h) {
+  h = String(h || '').trim().replace(/^#/, '');
+  if (/^[0-9a-f]{3}$/i.test(h)) h = h.split('').map(c => c + c).join('');
+  return /^[0-9a-f]{6}$/i.test(h) ? '#' + h.toUpperCase() : null;
+}
+const rgba = (hex, a) => { const [r, g, b] = hex2rgb(hex); return `rgba(${r},${g},${b},${a})`; };
+const uniq = a => [...new Set(a)];
+
+/* ---------- palettes ---------- */
+const hues = step => Array.from({ length: 360 / step }, (_, i) => i * step);
+const SETS = {
+  wheel:  ['Hue wheel – full saturation', () => hues(30).map(h => hsl2hex(h, 100, 50))],
+  grid:   ['Hue × lightness (60)', () => hues(30).flatMap(h => [25, 35, 45, 55, 65].map(l => hsl2hex(h, 100, l)))],
+  dark:   ['Dark pens (24)', () => hues(15).map(h => hsl2hex(h, 100, 30))],
+  muted:  ['Muted / earthy (24)', () => hues(15).map(h => hsl2hex(h, 55, 40))],
+  high:   ['Highlighters (24)', () => hues(15).map(h => hsl2hex(h, 100, 72))],
+  gray:   ['Grays – 16 levels', () => Array.from({ length: 16 }, (_, i) => rgb2hex(i * 17, i * 17, i * 17))],
+  custom: ['My custom colors', () => custom]
+};
+const currentList = () => uniq((SETS[opts.set] || SETS.wheel)[1]());
+
+/* ---------- SVG pattern helpers ---------- */
+// A handwriting-like wave, long enough to fill any screen width (SVG clips it)
+function wave(y, amp, period) {
+  let d = `M 34 ${y} Q ${34 + period / 4} ${y - amp} ${34 + period / 2} ${y}`;
+  for (let x = 34 + period / 2; x < 2400; x += period / 2) d += ` T ${x + period / 2} ${y}`;
+  return d;
+}
+function strokesSVG(color, widths, gap = 26, amp = 8) {
+  const h = widths.length * gap + 10;
+  let s = `<svg height="${h}" aria-hidden="true">`;
+  widths.forEach((w, i) => {
+    const y = 18 + i * gap;
+    s += `<text x="0" y="${y + 5}" font-size="12" fill="#000">${w}px</text>`;
+    s += `<path d="${wave(y, amp, 44)}" fill="none" stroke="${color}" stroke-width="${w}" stroke-linecap="round" stroke-linejoin="round"/>`;
+  });
+  return s + '</svg>';
+}
+function shapesSVG(color) {
+  let s = '<svg height="120" aria-hidden="true">';
+  // straight lines, circles, dots, a cross-hatch and a scribble
+  [1, 2, 4].forEach((w, i) => s += `<line x1="5" y1="${15 + i * 20}" x2="140" y2="${15 + i * 20}" stroke="${color}" stroke-width="${w}"/>`);
+  [1, 2, 4].forEach((w, i) => s += `<circle cx="${180 + i * 50}" cy="35" r="18" fill="none" stroke="${color}" stroke-width="${w}"/>`);
+  for (let i = 0; i < 10; i++) s += `<circle cx="${10 + i * 14}" cy="95" r="${1 + i * 0.5}" fill="${color}"/>`;
+  s += `<g stroke="${color}" stroke-width="1">`;
+  for (let i = 0; i <= 60; i += 4) s += `<line x1="${170 + i}" y1="75" x2="${170 + i}" y2="115"/><line x1="170" y1="${75 + i * 2 / 3}" x2="230" y2="${75 + i * 2 / 3}"/>`;
+  s += '</g>';
+  s += `<path d="M 250 100 c 10 -40 25 -40 20 -5 s 15 -35 25 -10 s 10 -30 22 -2 s 12 -25 20 0" fill="none" stroke="${color}" stroke-width="3" stroke-linecap="round"/>`;
+  return s + '</svg>';
+}
+function info(hex) {
+  const [r, g, b] = hex2rgb(hex), [h, s, l] = hex2hsl(hex), y = luma(hex);
+  return `rgb ${r}, ${g}, ${b}<br>hsl ${h}°, ${s}%, ${l}%<br>gray ${Math.round(y / 2.55)}% · level ${Math.round(y / 17)}/15`;
+}
+const isFav = hex => favs.includes(hex);
+const starBtn = hex => `<button class="star" data-fav="${hex}" aria-label="Favorite">${isFav(hex) ? '★' : '☆'}</button>`;
+
+/* ---------- views ---------- */
+function renderHeader(view) {
+  const setOpts = Object.entries(SETS).map(([k, v]) => `<option value="${k}"${k === opts.set ? ' selected' : ''}>${v[0]}</option>`).join('');
+  $('#hdr').innerHTML = `
+    <h1>E-ink Color Tester</h1>
+    ${view !== 'grid' ? '<a class="btn" href="#">◀ All colors</a>' : ''}
+    <select id="setSel" aria-label="Palette">${setOpts}</select>
+    <input type="color" id="pick" value="#0055FF" aria-label="Pick color">
+    <input type="text" id="hexIn" placeholder="#RRGGBB" maxlength="7" aria-label="Hex">
+    <button id="addBtn">+ Add</button>
+    <span class="spacer"></span>
+    <a class="btn" href="#fav">★ Favorites (${favs.length})</a>
+    <button id="grayBtn" class="${opts.gray ? 'on' : ''}" title="Simulate a black &amp; white e-ink screen">Grayscale sim</button>
+    <button id="flashBtn" title="Full black/white flash to clear ghosting">Refresh screen</button>`;
+}
+
+function card(hex) {
+  return `<div class="card">
+    <div class="top">
+      <a class="sw" href="#c/${hex.slice(1)}" style="background:${hex}" aria-label="Open ${hex}"></a>
+      <div class="meta"><b>${hex}</b><br>${info(hex)}</div>
+      ${starBtn(hex)}
+    </div>
+    ${strokesSVG(hex, [1, 2, 4, 7])}
+    <div class="txt" style="color:${hex}">Handwriting Aa 123 <small>small text note</small></div>
+    <div class="hl">Black text <span style="background:${rgba(hex, 0.45)}">with this as highlighter</span> on paper.</div>
+    <a class="btn open" href="#c/${hex.slice(1)}">Test &amp; fine-tune ▶</a>
+  </div>`;
+}
+
+function renderGrid() {
+  const list = currentList();
+  $('#app').innerHTML = `
+    <p class="hint">Tap ☆ on colors that look good. Open a color to see big patterns and nearby variations to fine-tune it.
+    Use <b>Refresh screen</b> if you see ghosting.</p>
+    ${list.length ? `<div class="grid">${list.map(card).join('')}</div>` : '<p>No custom colors yet – pick one above and press <b>+ Add</b>.</p>'}`;
+}
+
+function varCell(hex, cur) {
+  return `<a href="#c/${hex.slice(1)}" class="${hex === cur ? 'cur' : ''}">
+    <i style="background:${hex}"></i>
+    <svg height="18" aria-hidden="true"><path d="${wave(9, 5, 24)}" fill="none" stroke="${hex}" stroke-width="3" stroke-linecap="round" transform="translate(-30,0)"/></svg>
+    ${hex}</a>`;
+}
+
+function renderDetail(hex) {
+  const list = currentList(), i = list.indexOf(hex);
+  const prev = i > 0 ? list[i - 1] : null, next = i >= 0 && i < list.length - 1 ? list[i + 1] : null;
+  const [h, s, l] = hex2hsl(hex);
+  const lights = [-20, -10, 0, 10, 20].map(d => clamp(l + d, 5, 95));
+  const sats = [s, s - 20, s - 40].map(v => clamp(v, 0, 100));
+  const lsGrid = lights.flatMap(L => sats.map(S => hsl2hex(h, S, L)));
+  lsGrid[6] = hex; // centre cell = exact current color (avoids rounding drift)
+  const hueRow = [-30, -15, 0, 15, 30].map(d => d ? hsl2hex(h + d, s, l) : hex);
+  const others = favs.filter(f => f !== hex);
+  const inCustom = custom.includes(hex);
+
+  $('#app').innerHTML = `
+    <div class="row">
+      ${prev ? `<a class="btn" href="#c/${prev.slice(1)}">◀ Prev</a>` : ''}
+      <div class="sw" style="background:${hex};width:56px;height:56px"></div>
+      <div class="meta"><b>${hex}</b><br>${info(hex)}</div>
+      ${starBtn(hex)}
+      <button data-copy="${hex}">Copy hex</button>
+      ${inCustom ? `<button data-delcustom="${hex}">Remove from custom</button>` : `<button data-addcustom="${hex}">Save to custom</button>`}
+      ${next ? `<a class="btn" href="#c/${next.slice(1)}">Next ▶</a>` : ''}
+    </div>
+
+    <h2>Pen strokes</h2>
+    ${strokesSVG(hex, [1, 2, 3, 4, 6, 8, 12], 34, 10)}
+    ${shapesSVG(hex)}
+
+    <h2>Writing</h2>
+    <div class="bigtxt" style="color:${hex}">
+      <p style="font-size:12px">12px – The quick brown fox jumps over the lazy dog 0123456789</p>
+      <p style="font-size:16px">16px – The quick brown fox jumps over the lazy dog</p>
+      <p style="font-size:24px">24px – Quick brown fox <b>bold</b> <i>italic</i></p>
+      <p style="font-size:40px;font-weight:700">40px Aa Bb</p>
+    </div>
+
+    <h2>Fills &amp; neighbours</h2>
+    <div class="blocks">
+      <div style="background:${hex}"><span>solid</span></div>
+      <div style="background:#000;display:flex;align-items:center;justify-content:center"><div style="width:60%;height:60%;background:${hex}"></div><span>on black</span></div>
+      <div style="background:#bbb;display:flex;align-items:center;justify-content:center"><div style="width:60%;height:60%;background:${hex}"></div><span>on gray</span></div>
+      <div style="background:repeating-linear-gradient(90deg,${hex} 0 2px,#fff 2px 5px)"><span>2px lines</span></div>
+      <div style="background:radial-gradient(${hex} 35%,transparent 40%) 0 0/8px 8px"><span>dots</span></div>
+      <div style="background:linear-gradient(90deg,#fff,${hex},#000)"><span>gradient</span></div>
+    </div>
+
+    <h2>Highlighter</h2>
+    ${[0.3, 0.5, 1].map(a => `<p>${Math.round(a * 100)}% – Black text <span style="background:${rgba(hex, a)}">marked with this highlighter color</span> stays readable?</p>`).join('')}
+
+    <h2>Variations – tap the one that looks best</h2>
+    <p class="hint">Rows: lightness (darker ▲ ▼ lighter). Columns: saturation (full → muted). Thick border = current.</p>
+    <div class="var" style="grid-template-columns:repeat(3,1fr)">${lsGrid.map(c => varCell(c, hex)).join('')}</div>
+    <p class="hint" style="margin-top:12px">Hue shift: −30°, −15°, current, +15°, +30°</p>
+    <div class="var" style="grid-template-columns:repeat(5,1fr)">${hueRow.map(c => varCell(c, hex)).join('')}</div>
+
+    <h2>Next to your favorites</h2>
+    ${others.length ? strokesSVG(hex, [3], 26).replace('3px', 'this') + others.map(f => strokesSVG(f, [3], 26).replace('>3px<', '>fav<')).join('')
+      + `<p class="hint">Can you still tell this color apart from each favorite?</p>` : '<p class="hint">Star some colors to compare them here.</p>'}
+  `;
+}
+
+function renderFavs() {
+  const lines = favs.map(f => `<div class="favrow">
+      <div class="sw" style="background:${f};width:44px;height:44px"></div>
+      <a class="mono" href="#c/${f.slice(1)}"><b>${f}</b></a>
+      ${strokesSVG(f, [2, 5], 22, 6)}
+      <span style="color:${f};font-size:18px">Note text</span>
+      <button data-up="${f}" aria-label="Move up">▲</button>
+      ${starBtn(f)}
+    </div>`).join('');
+  // all favorites crossing each other to judge distinguishability
+  let together = '<svg height="' + (favs.length * 16 + 40) + '" aria-hidden="true">';
+  favs.forEach((f, i) => together += `<path d="${wave(20 + i * 16, 14, 70 + i * 9)}" fill="none" stroke="${f}" stroke-width="4" stroke-linecap="round" transform="translate(-30,0)"/>`);
+  together += '</svg>';
+  const words = 'Meeting notes: call Ana about the budget, fix the report, buy milk, review chapter three and send the invoice by Friday.'.split(' ');
+  const para = words.map((w, i) => `<span style="color:${favs[i % favs.length]}">${w}</span>`).join(' ');
+
+  $('#app').innerHTML = favs.length ? `
+    <h2>Your pen colors (${favs.length})</h2>
+    ${lines}
+    <h2>All together</h2>
+    ${together}
+    <p style="font-size:20px">${para}</p>
+    <h2>Export</h2>
+    <textarea rows="${Math.min(favs.length, 12) + 1}" readonly>${favs.join('\n')}</textarea>
+    <div class="row" style="margin-top:8px">
+      <button data-copy="${favs.join('\n')}">Copy all hex codes</button>
+      <button id="dlBtn">Download .txt</button>
+      <button id="clearFav">Clear all favorites</button>
+    </div>` : '<p>No favorites yet. Go to <a href="#">All colors</a> and tap ☆ on colors that look good on your screen.</p>';
+}
+
+/* ---------- router ---------- */
+const $ = s => document.querySelector(s);
+function render() {
+  const hash = location.hash;
+  const m = hash.match(/^#c\/([0-9a-f]{6})$/i);
+  const view = m ? 'detail' : hash === '#fav' ? 'fav' : 'grid';
+  renderHeader(view);
+  if (view === 'detail') renderDetail('#' + m[1].toUpperCase());
+  else if (view === 'fav') renderFavs();
+  else renderGrid();
+  $('#app').style.filter = opts.gray ? 'grayscale(1)' : '';
+}
+// re-render without jumping to top (important on e-ink: avoids extra full refreshes)
+function rerender() { const y = scrollY; render(); scrollTo(0, y); }
+addEventListener('hashchange', () => { render(); scrollTo(0, 0); });
+
+/* ---------- actions ---------- */
+function copyText(t) {
+  const done = () => alert('Copied:\n' + t);
+  if (navigator.clipboard && isSecureContext) navigator.clipboard.writeText(t).then(done, fallback); else fallback();
+  function fallback() { const ta = document.createElement('textarea'); ta.value = t; document.body.appendChild(ta); ta.select(); try { document.execCommand('copy'); done(); } catch (e) { prompt('Copy manually:', t); } ta.remove(); }
+}
+function flash() {
+  const f = $('#flash'); f.style.display = 'block'; f.style.background = '#000';
+  setTimeout(() => { f.style.background = '#fff'; }, 350);
+  setTimeout(() => { f.style.display = 'none'; }, 700);
+}
+document.addEventListener('click', e => {
+  const t = e.target.closest('button');
+  if (!t) return;
+  const d = t.dataset;
+  if (d.fav) { favs = isFav(d.fav) ? favs.filter(f => f !== d.fav) : [...favs, d.fav]; LS.set('ect-favs', favs); rerender(); }
+  else if (d.up) { const i = favs.indexOf(d.up); if (i > 0) { [favs[i - 1], favs[i]] = [favs[i], favs[i - 1]]; LS.set('ect-favs', favs); rerender(); } }
+  else if (d.copy) copyText(d.copy);
+  else if (d.addcustom) { custom = uniq([...custom, d.addcustom]); LS.set('ect-custom', custom); rerender(); }
+  else if (d.delcustom) { if (confirm('Remove ' + d.delcustom + ' from your custom colors?')) { custom = custom.filter(c => c !== d.delcustom); LS.set('ect-custom', custom); rerender(); } }
+  else if (t.id === 'grayBtn') { opts.gray = !opts.gray; LS.set('ect-opts', opts); rerender(); }
+  else if (t.id === 'flashBtn') flash();
+  else if (t.id === 'addBtn') {
+    const hex = norm($('#hexIn').value) || norm($('#pick').value);
+    if (!hex) return alert('Enter a color like #1A4FD0');
+    custom = uniq([...custom, hex]); LS.set('ect-custom', custom); opts.set = 'custom'; LS.set('ect-opts', opts);
+    location.hash = '#c/' + hex.slice(1); rerender();
+  }
+  else if (t.id === 'dlBtn') {
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(new Blob([favs.join('\n') + '\n'], { type: 'text/plain' }));
+    a.download = 'eink-pen-colors.txt'; document.body.appendChild(a); a.click(); a.remove();
+  }
+  else if (t.id === 'clearFav') { if (confirm('Delete ALL ' + favs.length + ' favorites? This cannot be undone.')) { favs = []; LS.set('ect-favs', favs); rerender(); } }
+});
+document.addEventListener('change', e => {
+  if (e.target.id === 'setSel') { opts.set = e.target.value; LS.set('ect-opts', opts); if (location.hash && location.hash !== '#') location.hash = ''; else render(); }
+  if (e.target.id === 'pick') $('#hexIn').value = e.target.value.toUpperCase();
+});
+document.addEventListener('keydown', e => { if (e.target.id === 'hexIn' && e.key === 'Enter') $('#addBtn').click(); });
+
+render();
+</script>
+</body>
+</html>
